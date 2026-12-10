@@ -75,7 +75,12 @@ button{font:inherit;font-weight:700;border:0;border-radius:10px;padding:13px;cur
 <script>
 var RS_URL='https://bremtbubaehnbeobwksj.supabase.co', RS_KEY='sb_publishable_ZmrdBlxzW07yopvXmTw84g_V1bqoOZo';
 var $=function(s){ return document.querySelector(s); };
-var sb=null, ch=null, sid=Math.random().toString(36).slice(2)+Date.now().toString(36), pend={}, seq=0, live=false, name='', toolName='', helloT=null;
+var sb=null, ch=null, sid=Math.random().toString(36).slice(2)+Date.now().toString(36), pend={}, seq=0, live=false, name='', toolName='', helloT=null, code='';
+/* RESUME (2026-10-05): the live session (code, name, this page's id) is kept on this phone; a reopened page
+ * rejoins with the same id, so the customer's tool recognises it and lets it straight back in - no new code,
+ * no second Allow. Sessions older than the 10-minute give-up are not resumed. */
+function saveSess(){ try{ localStorage.setItem('trctSess',JSON.stringify({code:code,name:name,sid:sid,toolName:toolName,since:since,at:Date.now()})); }catch(e){} }
+function clearSess(){ try{ localStorage.removeItem('trctSess'); }catch(e){} }
 /* HEARTBEAT (2026-10-05): `hb` both ways once a second; 4 s of silence = lost. A lost link is shown, not ended -
  * the relay reconnects itself and whatever the tech has staged in the frame stays. 10 minutes lost = ended. */
 var custSeen=0, lost=false, lostAt=0, since=0, hbT=null;
@@ -103,7 +108,7 @@ function say(t,bad){ var m=$('#msg'); m.textContent=t; m.className=bad?'bad':'';
 function send(ev,pl){ pl.sid=sid; if(ch) ch.send({type:'broadcast',event:ev,payload:pl}); }
 
 function connect(){
-  name=$('#name').value.trim(); var code=$('#code').value.replace(/\D/g,'');
+  name=$('#name').value.trim(); code=$('#code').value.replace(/\D/g,'');
   if(!name){ say('Enter your name - the customer sees it before they allow you in',true); $('#name').focus(); return; }
   if(code.length!==6){ say('The code is 6 digits',true); $('#code').focus(); return; }
   if(!window.supabase){ say('Could not load the support library - check this phone\'s internet',true); return; }
@@ -131,7 +136,7 @@ function fail(t){ clearInterval(helloT); if(ch){ try{ ch.unsubscribe(); }catch(e
 async function welcome(p){
   if(p.sid!==sid||live) return;
   if(!p.ok){ fail(p.err||'The customer did not allow the connection'); return; }
-  live=true; clearInterval(helloT); toolName=p.tool||'TRCT tool'; custSeen=Date.now(); since=Date.now(); setLost(false); hbT=setInterval(beat,1000);
+  live=true; clearInterval(helloT); toolName=p.tool||'TRCT tool'; custSeen=Date.now(); since=since||Date.now(); setLost(false); hbT=setInterval(beat,1000); saveSess();
   say('Allowed - loading the customer\'s tool…');
   try{
     var r=await rfetch('/'); var html=await r.text();
@@ -176,13 +181,19 @@ function res(p){
   if(q.got>=p.n){ delete pend[p.id]; q.resolve(p.status===502&&!q.parts.join('')?502:p.status, q.parts.join('')); }
 }
 function end(reason){
+  clearSess();
   if(ch){ try{ send('bye',{reason:'The technician ended the session'}); ch.unsubscribe(); }catch(e){} ch=null; }
   live=false; clearInterval(helloT); clearInterval(hbT); hbT=null; setLost(false); $('#barS').removeAttribute('data-view');
   Object.keys(pend).forEach(function(k){ delete pend[k]; });
   $('#frame').srcdoc=''; $('#live').style.display='none'; $('#join').style.display='flex';
   $('#go').disabled=false; $('#code').value=''; say(reason||'Session ended',true);
 }
-window.addEventListener('pagehide',function(){ if(ch&&live) send('bye',{reason:'The technician closed the support page'}); });
+/* No goodbye on a refresh or crash: the customer sees LOST, then back when this page rejoins. End is the only goodbye. */
+window.addEventListener('pagehide',function(){ if(live) saveSess(); });
+(function(){ var sv=null; try{ sv=JSON.parse(localStorage.getItem('trctSess')||'null'); }catch(e){}
+  if(!sv||!sv.code||!sv.sid||Date.now()-(sv.at||0)>600000){ clearSess(); return; }
+  sid=sv.sid; since=sv.since||0; if(sv.name) $('#name').value=sv.name; $('#code').value=sv.code.slice(0,3)+' '+sv.code.slice(3);
+  say('Reconnecting to your session with '+(sv.toolName||'the tool')+'\u2026'); connect(); })();
 </script>
 </body>
 </html>
