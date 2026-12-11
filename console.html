@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="color-scheme" content="dark">
+<title>TRCT Remote Support Console</title>
+<!--
+  TRCT REMOTE SUPPORT - PC CONSOLE (2026-12-11). A second tech page beside index.html; index.html is NOT changed
+  by this file and stays the phone-width tech page. Removing the console = deleting this file.
+
+  How it works. The session is index.html's, unchanged: same relay, same code + Allow, same heartbeat, same resume.
+  The customer's own tool page is loaded into the frame with fetch() routed over the relay, exactly as before.
+  What is new is around it:
+    - a SKIN (style rules injected into the framed page) lays that page out for a wide screen: the room grid fills
+      the centre and the device sheet docks on the right. The grid, the icons, the cable and every sheet are the
+      tool page's own code running, so they cannot differ from what the person on site sees;
+    - the console reads the framed page's state (roomDevs, view, the tile classes) for the Devices table, and
+      watches the requests that pass through rfetch() for Tool health and the Activity log. It makes NO IR
+      requests of its own - one IR link, one request at a time. Its only own request is the tool's status, every
+      20 s when idle (answered by the tool, not over IR);
+    - nothing here needs a tool reflash. If the framed page ever lacks something the skin expects, the rail's
+      phone button drops back to the plain page.
+  Test without a relay: tools/mock_tool.py serves this file at /console; add ?direct=1 (localhost only).
+-->
+<style>
+:root{
+  --c-bg:#0c0f14; --c-surf:#12161d; --c-rise:#171c25; --c-line:#222a35; --c-line2:#2e3846;
+  --c-tx:#e8ecf2; --c-mut:#93a0b1; --c-faint:#627083;
+  --c-acc:#f47a20; --c-accSoft:rgba(244,122,32,.13); --c-blue:#5b9dff; --c-blueSoft:rgba(91,157,255,.12);
+  --c-ok:#3ccf91; --c-okSoft:rgba(60,207,145,.12); --c-warn:#e9a53c; --c-warnSoft:rgba(233,165,60,.13); --c-bad:#f07474; --c-badSoft:rgba(240,116,116,.12);
+  --mono:ui-monospace,"Cascadia Mono",Consolas,monospace; --gap:12px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--c-bg);color:var(--c-tx);
+  font:13px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--c-blue);outline-offset:2px;border-radius:4px}
+.num{font-variant-numeric:tabular-nums} .mono{font-family:var(--mono);font-size:12px}
+.mut{color:var(--c-mut)} .faint{color:var(--c-faint)} .ok{color:var(--c-ok)} .warn{color:var(--c-warn)} .bad{color:var(--c-bad)}
+.grow{flex:1}
+
+/* join */
+#join{min-height:100%;display:flex;align-items:center;justify-content:center;padding:24px}
+.jc{width:100%;max-width:380px;background:var(--c-surf);border:1px solid var(--c-line);border-radius:14px;padding:26px 24px}
+.jm{display:flex;align-items:center;gap:12px;margin-bottom:20px}
+.brand{width:30px;height:30px;border-radius:8px;background:linear-gradient(145deg,#ff9440,#e8650c);color:#fff;font-weight:700;font-size:15px;display:grid;place-items:center;flex:none}
+.jm .brand{width:40px;height:40px;font-size:19px;border-radius:10px}
+.jm h1{margin:0;font-size:17px;font-weight:600} .jm small{display:block;font-size:12.5px;color:var(--c-mut);font-weight:400}
+#join label{display:block;font-size:12px;color:var(--c-mut);margin:14px 0 5px}
+#join input{width:100%;height:42px;background:var(--c-bg);border:1px solid var(--c-line2);border-radius:8px;color:var(--c-tx);padding:0 12px;font:inherit;font-size:15px}
+#join input#code{font:600 22px/1 var(--mono);letter-spacing:.18em;text-align:center}
+#go{width:100%;height:42px;margin-top:18px;border:0;border-radius:8px;background:var(--c-acc);color:#fff;font-weight:600;font-size:14px}
+#go:disabled{opacity:.55}
+#msg{min-height:20px;margin-top:12px;font-size:13px;color:var(--c-mut)} #msg.bad{color:var(--c-bad)}
+.fine{margin-top:10px;font-size:12px;color:var(--c-faint);line-height:1.5}
+
+/* app shell */
+#app{display:none;height:100vh;min-width:0;grid-template-columns:52px 1fr;grid-template-rows:48px 1fr}
+.rail{grid-row:1/3;background:var(--c-surf);border-right:1px solid var(--c-line);display:flex;flex-direction:column;align-items:center;padding:9px 0;gap:4px}
+.rail .brand{margin-bottom:10px}
+.rail button{width:38px;height:38px;border:0;border-radius:9px;background:transparent;color:var(--c-faint);display:grid;place-items:center;position:relative}
+.rail button:hover{background:var(--c-rise);color:var(--c-tx)}
+.rail button.on{background:var(--c-accSoft);color:var(--c-acc)}
+.rail button.on::before{content:"";position:absolute;left:-7px;top:9px;bottom:9px;width:3px;border-radius:2px;background:var(--c-acc)}
+.rail svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+
+.top{display:flex;align-items:center;gap:18px;padding:0 16px;background:var(--c-surf);border-bottom:1px solid var(--c-line);min-width:0}
+.top.lost{background:#2a1416;border-bottom-color:#5c2428}
+.crumb{display:flex;align-items:center;gap:8px;font-size:14px;min-width:0;white-space:nowrap}
+.crumb b{font-weight:600;overflow:hidden;text-overflow:ellipsis} .crumb i{color:var(--c-faint);font-style:normal}
+.stat{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--c-mut);white-space:nowrap}
+.stat b{color:var(--c-tx);font-weight:600}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--c-ok);box-shadow:0 0 0 3px var(--c-okSoft);flex:none}
+.dot.lost{background:var(--c-bad);box-shadow:0 0 0 3px var(--c-badSoft)} .dot.slow{background:var(--c-warn);box-shadow:0 0 0 3px var(--c-warnSoft)}
+.sep{width:1px;height:20px;background:var(--c-line);flex:none}
+.btn{height:30px;padding:0 12px;border-radius:7px;border:1px solid var(--c-line2);background:var(--c-rise);font-weight:500;font-size:12.5px;display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+.btn:hover{border-color:#44546a;background:#1c2330}
+.btn:disabled{opacity:.45;cursor:default}
+.btn.ghost{background:transparent} .btn.danger{color:var(--c-bad);border-color:rgba(240,116,116,.35);background:transparent} .btn.danger:hover{background:var(--c-badSoft)}
+.btn.sm{height:26px;padding:0 9px;font-size:12px}
+.tagc{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:5px;font-size:11px;font-weight:600;letter-spacing:.02em;white-space:nowrap}
+.tagc.ok{background:var(--c-okSoft);color:var(--c-ok)} .tagc.warn{background:var(--c-warnSoft);color:var(--c-warn)} .tagc.bad{background:var(--c-badSoft);color:var(--c-bad)}
+.tagc.blue{background:var(--c-blueSoft);color:var(--c-blue)} .tagc.acc{background:var(--c-accSoft);color:#ffa25e} .tagc.mut{background:var(--c-rise);color:var(--c-mut)}
+
+.ws{display:grid;grid-template-columns:clamp(236px,16vw,292px) minmax(0,1fr);gap:var(--gap);padding:var(--gap);min-height:0}
+.col{display:flex;flex-direction:column;gap:var(--gap);min-height:0;min-width:0}
+.pn{background:var(--c-surf);border:1px solid var(--c-line);border-radius:10px;min-width:0}
+.ph{display:flex;align-items:center;gap:8px;height:38px;padding:0 13px;border-bottom:1px solid var(--c-line);font-weight:600;font-size:12.5px;flex:none}
+.ph .r{margin-left:auto;font-weight:400;font-size:12px;color:var(--c-faint);display:flex;align-items:center;gap:8px}
+.pb{padding:11px 13px}
+.rows{display:grid;grid-template-columns:auto 1fr;gap:7px 12px;margin:0}
+.rows dt{color:var(--c-mut)} .rows dd{margin:0;text-align:right;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meter{display:inline-block;width:38px;height:5px;border-radius:3px;background:var(--c-line2);vertical-align:middle;margin-right:7px;overflow:hidden}
+.meter i{display:block;height:100%;background:var(--c-ok)}
+.who{display:flex;align-items:center;gap:10px}
+.av{width:32px;height:32px;border-radius:50%;background:var(--c-blueSoft);color:var(--c-blue);display:grid;place-items:center;flex:none}
+.av svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
+.who b{display:block;font-weight:600} .who span{font-size:12px;color:var(--c-mut)}
+.scr{margin-top:11px;border:1px solid var(--c-line);border-radius:8px;background:var(--c-bg);padding:9px 11px}
+.scr .l{font-size:11px;color:var(--c-faint);text-transform:uppercase;letter-spacing:.07em;margin-bottom:3px}
+.quick{display:flex;flex-direction:column;gap:5px}
+.quick button{text-align:left;border:1px solid var(--c-line);background:transparent;border-radius:7px;padding:6px 10px;color:var(--c-tx);font-size:12.5px}
+.quick button:hover{border-color:var(--c-line2);background:var(--c-rise)}
+.send{display:flex;gap:6px;margin-top:9px}
+.send input{flex:1;min-width:0;height:30px;background:var(--c-bg);border:1px solid var(--c-line2);border-radius:7px;color:var(--c-tx);padding:0 10px;font:inherit}
+.send input::placeholder{color:var(--c-faint)}
+.scroll{overflow:auto;min-height:0;flex:1}
+
+/* stage: the framed tool page, with the dock laid over the space the skin leaves under the room */
+#stage{position:relative;min-width:0;min-height:0;--cxR:380px;--cxD:220px}
+#frame{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--c-bg)}
+.dock{position:absolute;left:0;bottom:0;width:calc(100% - var(--cxR) - var(--gap));height:var(--cxD);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.45fr);gap:var(--gap)}
+.dock .pn{display:flex;flex-direction:column;overflow:hidden}
+table{width:100%;border-collapse:collapse}
+th{position:sticky;top:0;background:var(--c-surf);text-align:left;font-size:11px;font-weight:500;color:var(--c-faint);text-transform:uppercase;letter-spacing:.07em;padding:7px 13px;border-bottom:1px solid var(--c-line)}
+td{padding:6px 13px;border-bottom:1px solid var(--c-line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:0}
+td.fit,th.fit{width:1%;max-width:none;white-space:nowrap}
+tbody tr:last-child td{border-bottom:0}
+#dt tr{cursor:pointer} #dt tr:hover{background:var(--c-rise)} #dt tr.sel{background:var(--c-accSoft)}
+#dt tr.sel td:first-child{box-shadow:inset 2px 0 0 var(--c-acc)}
+.sd{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:8px;background:var(--c-faint)}
+.empty{padding:18px 13px;color:var(--c-faint)}
+
+/* phone view: the plain tool page, no skin, no console panels */
+#app.phone .ws{grid-template-columns:minmax(0,1fr)} #app.phone .col.left,#app.phone .dock{display:none}
+#app.phone #frame{left:50%;width:min(100%,520px);transform:translateX(-50%);border-left:1px solid var(--c-line);border-right:1px solid var(--c-line)}
+@media (max-width:1400px){ .hide-n{display:none!important} :root{--gap:10px} .top{gap:13px} }
+</style>
+</head>
+<body>
+
+<div id="join">
+  <div class="jc">
+    <div class="jm"><div class="brand">Æ</div><h1>TRCT Remote Support<small>Console for SESCO technicians</small></h1></div>
+    <label for="name">Your name</label>
+    <input id="name" autocomplete="name" autocapitalize="words" placeholder="e.g. Taylor" maxlength="40">
+    <label for="code">Customer's code</label>
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="000 000" maxlength="7">
+    <button id="go" type="button">Connect</button>
+    <div id="msg" role="status" aria-live="polite"></div>
+    <div class="fine">The customer must tap <b>Allow</b> on their phone. They can end the session at any time.</div>
+  </div>
+</div>
+
+<div id="app">
+  <nav class="rail" aria-label="Console sections">
+    <div class="brand">Æ</div>
+    <button data-v="room" class="on" title="Room"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg></button>
+    <button data-v="net" title="Network: bridges on the trunk"><svg viewBox="0 0 24 24"><circle cx="12" cy="5.5" r="2.2"/><circle cx="5.5" cy="18.5" r="2.2"/><circle cx="18.5" cy="18.5" r="2.2"/><path d="M12 7.7v4.8M12 12.5l-5.3 4M12 12.5l5.3 4"/></svg></button>
+    <button data-v="presets" title="Presets and backups"><svg viewBox="0 0 24 24"><path d="M12 3.5l8.5 4.5-8.5 4.5L3.5 8z"/><path d="M3.5 12l8.5 4.5 8.5-4.5M3.5 16l8.5 4.5 8.5-4.5"/></svg></button>
+    <button data-v="proj" title="Project: rooms, certificates, reports"><svg viewBox="0 0 24 24"><path d="M6.5 3.5h8l4 4v13h-12z"/><path d="M14.5 3.5v4h4M9.5 12.5h6M9.5 16h6"/></svg></button>
+    <button data-v="set" title="Tool settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></svg></button>
+    <div class="grow"></div>
+    <button id="btnPhone" title="Phone view: the tool page exactly as the user sees it"><svg viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg></button>
+  </nav>
+
+  <header class="top" id="top">
+    <div class="crumb"><span class="mut" id="cTool">TRCT tool</span><i>/</i><b id="cRoom">Room</b></div>
+    <span class="sep"></span>
+    <div class="stat"><span class="dot" id="dot"></span><b id="sLink">Connected</b><span class="num" id="sTime"></span></div>
+    <div class="stat hide-n">Round trip <b class="num" id="sRt">–</b></div>
+    <div class="stat">Changes <span class="tagc mut" id="sChg">Asked on the first change</span></div>
+    <div class="stat">Requests <span class="tagc mut num" id="sQ">Idle</span></div>
+    <div class="grow"></div>
+    <span class="stat hide-n" id="sWho"></span>
+    <button class="btn danger" id="end">End session</button>
+  </header>
+
+  <div class="ws">
+    <div class="col left">
+      <section class="pn">
+        <div class="ph">On site</div>
+        <div class="pb">
+          <div class="who"><div class="av"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.200 1.900 7 5.500"/></svg></div><div><b>On-site user</b><span id="oSeen">Waiting for their phone</span></div></div>
+          <div class="scr"><div class="l">Their screen now</div><span id="oView" class="mut">Not reported yet</span></div>
+        </div>
+      </section>
+
+      <section class="pn">
+        <div class="ph">Tool <span class="r num" id="tAge"></span></div>
+        <div class="pb">
+          <dl class="rows">
+            <dt>Name</dt><dd id="tName">–</dd>
+            <dt>Firmware</dt><dd class="mono" id="tFw">–</dd>
+            <dt>Battery</dt><dd class="num" id="tBat">–</dd>
+            <dt>Write state</dt><dd id="tArm">–</dd>
+            <dt>IR link</dt><dd class="num" id="tIr">–</dd>
+            <dt>Hotspot</dt><dd class="mono" id="tIp">–</dd>
+          </dl>
+        </div>
+      </section>
+
+      <section class="pn" style="flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden">
+        <div class="ph">Guide the user</div>
+        <div class="pb scroll">
+          <div class="quick" id="quick">
+            <button>Aim the tool at the sensor by the door</button>
+            <button>Aim the tool at the wall station</button>
+            <button>Hold the tool still, it is reading</button>
+            <button>Move closer to the device</button>
+          </div>
+          <div class="send"><input id="gText" placeholder="Write a message" maxlength="160"><button class="btn" id="gSend">Send</button></div>
+          <div class="faint" style="font-size:12px;margin-top:9px;line-height:1.5" id="gNote">Shows in the support panel on their phone while they are following, until you open another sheet.</div>
+        </div>
+      </section>
+    </div>
+
+    <div id="stage">
+      <iframe id="frame" title="Customer's TRCT tool"></iframe>
+      <div class="dock">
+        <section class="pn">
+          <div class="ph">Devices <span class="r num" id="dCount"></span></div>
+          <div class="scroll"><table>
+            <thead><tr><th class="fit">Device</th><th class="hide-n">Name</th><th class="fit hide-n">Serial</th><th>State</th></tr></thead>
+            <tbody id="dt"></tbody>
+          </table><div class="empty" id="dEmpty">No room yet. Ask the user to aim the tool, then scan.</div></div>
+        </section>
+        <section class="pn">
+          <div class="ph">Activity <span class="r"><button class="btn sm ghost" id="aCopy">Copy for the service report</button></span></div>
+          <div class="scroll"><table>
+            <thead><tr><th class="fit">Time</th><th class="fit">Type</th><th>Detail</th><th class="fit">Result</th></tr></thead>
+            <tbody id="at"></tbody>
+          </table></div>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+var RS_URL='https://bremtbubaehnbeobwksj.supabase.co', RS_KEY='sb_publishable_ZmrdBlxzW07yopvXmTw84g_V1bqoOZo';
+var $=function(s){ return document.querySelector(s); };
+function esc(v){ return String(v==null?'':v).replace(/[&<>"']/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+/* DIRECT (test only): served by the mock tool on this PC, no relay, no code. Never on a real host. */
+var DIRECT=/[?&]direct=1/.test(location.search)&&/^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+
+/* ══ the session: index.html's, unchanged in behaviour ═══════════════════════════════════════════ */
+var sb=null, ch=null, sid=Math.random().toString(36).slice(2)+Date.now().toString(36), pend={}, seq=0, live=false, name='', toolName='', helloT=null, code='';
+function saveSess(){ if(DIRECT) return; try{ localStorage.setItem('trctSess',JSON.stringify({code:code,name:name,sid:sid,toolName:toolName,since:since,at:Date.now()})); }catch(e){} }
+function clearSess(){ try{ localStorage.removeItem('trctSess'); }catch(e){} }
+var custSeen=0, lost=false, lostAt=0, since=0, hbT=null;
+window.__rsLost=false;
+function fmtT(ms){ var s=Math.floor(ms/1000); return Math.floor(s/60)+':'+((s%60)<10?'0':'')+(s%60); }
+function setLost(v){
+  if(v===lost) return; lost=v; window.__rsLost=v; lostAt=v?Date.now():0;
+  $('#dot').classList.toggle('lost',v); $('#top').classList.toggle('lost',v);
+  if(live) addLog({kind:'sess',text:v?'Connection to the customer lost':'Connection back',res:''});
+}
+function beat(){
+  if(!live) return;
+  var now=Date.now();
+  if(!DIRECT){
+    setLost(custSeen&&(now-custSeen>4000));
+    if(lost&&now-lostAt>600000){ end('Connection lost for 10 minutes'); return; }
+    send('hb',{t:now});
+  }
+  $('#sLink').textContent=DIRECT?'Direct (test)':lost?'Connection LOST':'Connected';
+  $('#sTime').textContent=lost?('waiting '+Math.floor((now-lostAt)/1000)+' s · session '+fmtT(now-since)):fmtT(now-since);
+  $('#oSeen').textContent=DIRECT?'No relay in this test':lost?'Phone not answering':'Phone answering · heard '+Math.max(0,Math.round((now-custSeen)/1000))+' s ago';
+}
+try{ $('#name').value=localStorage.getItem('trctTechName')||''; }catch(e){}
+$('#code').addEventListener('input',function(){ var d=this.value.replace(/\D/g,'').slice(0,6); this.value=d.length>3?d.slice(0,3)+' '+d.slice(3):d; });
+$('#code').addEventListener('keydown',function(e){ if(e.key==='Enter') connect(); });
+$('#go').onclick=connect;
+$('#end').onclick=function(){ end('You ended the session'); };
+function say(t,bad){ var m=$('#msg'); m.textContent=t; m.className=bad?'bad':''; }
+function send(ev,pl){ pl.sid=sid; if(ch) ch.send({type:'broadcast',event:ev,payload:pl}); }
+
+function connect(){
+  name=$('#name').value.trim(); code=$('#code').value.replace(/\D/g,'');
+  if(!name){ say('Enter your name - the customer sees it before they allow you in',true); $('#name').focus(); return; }
+  if(code.length!==6){ say('The code is 6 digits',true); $('#code').focus(); return; }
+  if(!window.supabase){ say('Could not load the support library - check this computer\'s internet',true); return; }
+  try{ localStorage.setItem('trctTechName',name); }catch(e){}
+  $('#go').disabled=true; say('Connecting…');
+  sb=sb||window.supabase.createClient(RS_URL,RS_KEY);
+  ch=sb.channel('trct-'+code,{config:{broadcast:{self:false,ack:false}}});
+  ch.on('broadcast',{event:'welcome'},function(m){ welcome(m.payload||{}); })
+    .on('broadcast',{event:'hb'},function(m){ var q=m.payload||{}; if(live&&q.sid===sid) custSeen=Date.now(); })
+    .on('broadcast',{event:'res'},function(m){ custSeen=Date.now(); res(m.payload||{}); })
+    .on('broadcast',{event:'view'},function(m){ var p=m.payload||{}; if(p.sid===sid) showView(p); })
+    .on('broadcast',{event:'bye'},function(m){ var p=m.payload||{}; if(!p.sid||p.sid===sid) end(p.reason||'The customer ended the session'); });
+  ch.subscribe(function(st){
+    if(st==='SUBSCRIBED'){
+      say('Waiting for the customer to tap Allow…');
+      var tries=0; send('hello',{name:name});
+      helloT=setInterval(function(){ if(live) return clearInterval(helloT);
+        if(++tries>45){ clearInterval(helloT); fail('No answer. Check the code, and that the customer\'s tool page is open on Settings.'); return; }
+        send('hello',{name:name}); },2000);
+    } else if(st==='CHANNEL_ERROR'||st==='TIMED_OUT'){ if(live) setLost(true); else fail('Could not reach the support relay ('+st+')'); }
+  });
+}
+function fail(t){ clearInterval(helloT); if(ch){ try{ ch.unsubscribe(); }catch(e){} ch=null; } $('#go').disabled=false; say(t,true); }
+
+async function welcome(p){
+  if(p.sid!==sid||live) return;
+  if(!p.ok){ fail(p.err||'The customer did not allow the connection'); return; }
+  live=true; clearInterval(helloT); toolName=p.tool||'TRCT tool'; custSeen=Date.now(); since=since||Date.now(); setLost(false); hbT=setInterval(beat,1000); saveSess();
+  say('Allowed - loading the customer\'s tool…');
+  try{
+    var r=await rfetch('/'); var html=await r.text();
+    if(!r.ok||html.length<1000) throw new Error('page');
+    addLog({kind:'sess',text:'Connected to '+toolName+' as '+name,res:''});
+    open(html);
+  }catch(e){ end('Could not load the tool page from the customer\'s phone'); }
+}
+function showView(p){
+  custSeen=Date.now();
+  var v={room:'Room',net:'Network',presets:'Presets',proj:'Project',set:'Settings'}[p.view]||p.view||'';
+  $('#oView').className=''; $('#oView').innerHTML='<b>'+esc(v)+'</b>'+(p.sheet?' <span class="mut">·</span> '+esc(p.sheet):'');
+}
+/* fetch() for the framed page: '/...' goes to the tool through the customer's phone (or straight to the mock in
+ * DIRECT); anything absolute goes out normally. Every tool request passes through here, which is where the console
+ * learns what is happening - it never asks the tool anything itself. */
+function rfetch(u,o){
+  u=String(u); if(!/^\//.test(u)) return fetch(u,o);
+  o=o||{}; var t0=Date.now(), meta={path:u,method:(o.method||'GET').toUpperCase(),body:(o.body===undefined?null:o.body)};
+  reqStart(meta);
+  var done=function(st,body){ reqEnd(meta,st,body,Date.now()-t0); };
+  if(DIRECT) return fetch(u,o).then(function(r){ return r.text().then(function(b){ done(r.status,b);
+    return new Response(b,{status:r.status,headers:{'Content-Type':r.headers.get('Content-Type')||'application/json'}}); }); },function(e){ done(0,''); throw e; });
+  if(!live||!ch){ done(0,''); return Promise.reject(new TypeError('not connected')); }
+  if(lost){ done(0,''); return Promise.reject(new TypeError('connection to the customer is lost')); }
+  var id=sid+'.'+(++seq);
+  var hdr={}; if(o.headers){ if(typeof Headers!=='undefined'&&o.headers instanceof Headers) o.headers.forEach(function(v,k){ hdr[k]=v; }); else hdr=o.headers; }
+  return new Promise(function(resolve,reject){
+    var t=setTimeout(function(){ delete pend[id]; $('#dot').classList.add('slow'); done(0,''); reject(new TypeError('the customer\'s phone did not answer')); },25000);
+    pend[id]={parts:[],got:0,resolve:function(st,body){ clearTimeout(t); $('#dot').classList.remove('slow'); done(st||200,body);
+      resolve(new Response(body,{status:st||200,headers:{'Content-Type':/^\s*[\[{]/.test(body)?'application/json':'text/html'}})); }};
+    send('req',{id:id,path:u,method:meta.method,headers:hdr,body:meta.body});
+  });
+}
+window.__rfetch=rfetch;
+function res(p){
+  if(p.sid!==sid) return; var q=pend[p.id]; if(!q) return;
+  q.parts[p.i]=p.part||''; q.got++;
+  if(q.got>=p.n){ delete pend[p.id]; q.resolve(p.status===502&&!q.parts.join('')?502:p.status, q.parts.join('')); }
+}
+function end(reason){
+  clearSess();
+  if(ch){ try{ send('bye',{reason:'The technician ended the session'}); ch.unsubscribe(); }catch(e){} ch=null; }
+  live=false; clearInterval(helloT); clearInterval(hbT); hbT=null; clearInterval(tickT); tickT=null; setLost(false);
+  Object.keys(pend).forEach(function(k){ delete pend[k]; });
+  $('#frame').srcdoc=''; W=null; $('#app').style.display='none'; $('#join').style.display='flex';
+  $('#go').disabled=false; $('#code').value=''; say(reason||'Session ended',true);
+}
+window.addEventListener('pagehide',function(){ if(live) saveSess(); });
+
+/* ══ the console ═════════════════════════════════════════════════════════════════════════════════ */
+var W=null, PAGE='', PHONE=false, tickT=null;
+/* THE SKIN: style rules added to the framed tool page. Layout only - no rule here redraws a device, the cable or a
+ * sheet's contents. --cxR is the width kept for the docked sheet, --cxD the height kept for the console's dock. */
+var SKIN='<style id="cxSkin">'+
+  'html,body{background:#0c0f14!important}'+
+  'body{padding:0!important;overflow:hidden!important}'+
+  'body>header,body>nav,.rsbar{display:none!important}'+
+  'main{margin:0 calc(var(--cxR) + 12px) 0 0!important;height:calc(100vh - var(--cxD) - 12px)!important;overflow-y:auto;overflow-x:hidden}'+
+  'main:not(#v-room){padding:14px!important;background:var(--panel);border:1px solid var(--line);border-radius:10px;scrollbar-width:thin}'+
+  'main:not(#v-room)>*{max-width:760px}'+
+  '#v-room{padding:0!important}'+
+  '#v-room .room{margin-bottom:0!important;border-radius:10px;flex:1 1 200px!important}'+
+  '.roomtop{right:auto!important;max-width:calc(100% - 380px)}'+
+  /* the room's action bar: a row of buttons in the grid's top-right corner */
+  '.roombar{position:fixed!important;left:auto!important;right:calc(var(--cxR) + 24px)!important;top:10px!important;bottom:auto!important;width:auto!important;'+
+    'background:none!important;border:0!important;padding:0!important;gap:6px!important;z-index:25}'+
+  '.roombar button{flex:none!important;min-height:30px!important;height:30px;padding:0 12px!important;font-size:12.5px!important;border-radius:7px!important}'+
+  '.roombar button.stack{flex-direction:row!important;gap:5px}'+
+  /* the device sheet: a panel on the right instead of a sheet over the grid */
+  '#sheet{inset:0 0 0 auto!important;width:var(--cxR)!important;background:none!important;align-items:stretch!important;flex-direction:column!important;justify-content:flex-start!important;gap:8px}'+
+  /* the device's quick actions (its hold menu), as a strip above its settings - see quick() */
+  '#cxQuick{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:9px 12px 10px;background:var(--panel);border:1px solid var(--line);border-radius:10px}'+
+  '#cxQuick span{flex:0 0 100%;font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin-bottom:1px}'+
+  '#cxQuick button{width:auto;min-height:30px;height:30px;padding:0 11px;font-size:12.5px;border-radius:7px;white-space:nowrap}'+
+  '#sheet .inner{max-width:none!important;max-height:none!important;flex:1 1 auto;min-height:0;border-radius:10px!important;border:1px solid var(--line);box-shadow:none!important;padding:14px 14px 12px!important}'+
+  '#sheet .grab{display:none!important}'+
+  '#cxEmpty{position:fixed;top:0;right:0;bottom:0;width:var(--cxR);border:1px dashed var(--line2);border-radius:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;'+
+    'color:var(--dim);font-size:13px;text-align:center;padding:24px}'+
+  '#cxEmpty b{color:var(--tx);font-size:14px;font-weight:600}'+
+  '#toast{left:auto!important;right:calc(var(--cxR) + 28px)!important;bottom:calc(var(--cxD) + 28px)!important;max-width:440px}'+
+  '.rsmirror{display:none!important}'+
+  '::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#2e3846;border-radius:5px;border:2px solid transparent;background-clip:padding-box}'+
+  '</style>';
+function open(html){
+  PAGE=html;
+  var shim='<script>window.TRCT_REMOTE={tech:'+JSON.stringify(name)+'};'+
+    'window.fetch=function(u,o){ return parent.__rfetch(u,o); };<\/script>';
+  html=html.replace(/<head[^>]*>/i,function(m){ return m+shim; });
+  if(!PHONE) html=html.replace('</head>',SKIN+'</head>');
+  $('#join').style.display='none'; $('#app').style.display='grid'; $('#app').classList.toggle('phone',PHONE); $('#btnPhone').classList.toggle('on',PHONE);
+  $('#cTool').textContent=toolName; $('#sWho').textContent='as '+name;
+  var f=$('#frame'); f.onload=hook; f.srcdoc=html;
+  if(!tickT) tickT=setInterval(tick,600);
+}
+function size(){
+  var st=$('#stage'), w=st.clientWidth, h=st.clientHeight;
+  var R=Math.round(Math.max(340,Math.min(440,w*0.31))), D=Math.round(Math.max(170,Math.min(262,h*0.27)));
+  st.style.setProperty('--cxR',R+'px'); st.style.setProperty('--cxD',D+'px');
+  if(W&&!PHONE){ try{ var r=W.document.documentElement; r.style.setProperty('--cxR',R+'px'); r.style.setProperty('--cxD',D+'px'); W.dispatchEvent(new Event('resize')); }catch(e){} }
+}
+window.addEventListener('resize',size);
+/* After the framed page has loaded: dark theme to match the console, the empty-panel note, right-click and keys. */
+function hook(){
+  var f=$('#frame'); try{ W=f.contentWindow; if(!W||!W.document||!W.document.body||!W.document.getElementById('canvas')) { W=null; return; } }catch(e){ W=null; return; }
+  if(PHONE) return;
+  var doc=W.document;
+  doc.documentElement.setAttribute('data-theme','dark');
+  var em=doc.createElement('div'); em.id='cxEmpty'; em.innerHTML='<b>No device open</b>Click a device on the grid or in the Devices list.<br>Right-click a device for its menu.'; doc.body.appendChild(em);
+  size();
+  /* RIGHT-CLICK = the phone's press-and-hold. The tile opens its menu from a 550 ms hold timer; for the length of
+   * one synthetic press that timer runs at once, so the menu is the tool page's own and nothing is copied here. */
+  doc.addEventListener('contextmenu',function(e){
+    var g=e.target&&e.target.closest?e.target.closest('#canvas .dv, #dcanvas .dv'):null; if(!g) return;
+    e.preventDefault();
+    var st=W.setTimeout; W.setTimeout=function(fn,ms){ return st.call(W,fn,ms===550?0:ms); };
+    try{ g.dispatchEvent(new W.PointerEvent('pointerdown',{bubbles:true,clientX:e.clientX,clientY:e.clientY,pointerId:1})); }finally{ W.setTimeout=st; }
+    st.call(W,function(){ try{ g.dispatchEvent(new W.PointerEvent('pointerup',{bubbles:true,pointerId:1})); }catch(_){} },30);
+  },true);
+  doc.addEventListener('keydown',keys);
+  var sh=doc.getElementById('sheet'); if(sh&&W.MutationObserver) new W.MutationObserver(quick).observe(sh,{childList:true,attributes:true,attributeFilter:['class']});
+}
+/* QUICK ACTIONS IN THE PANEL (Taylor 2026-12-11: "the drop down quick menus on the devices available in the right
+ * side bar when it opens the device settings"). When the open sheet is a device's, its hold-menu actions sit in a
+ * strip above the settings. The list is not copied here: one silent press-and-hold on the device's own tile, with
+ * quickMenu() swapped for a catcher, hands back the very items (label + action) the tool page would have shown, so
+ * a new menu item on the tool appears here by itself. The strip sits beside the sheet's .inner, not in it, so it is
+ * not part of the picture of the tech's screen that the customer's phone shows. */
+var QK={addr:'',items:null,t:0};
+function quick(){
+  if(!W||PHONE) return;
+  try{
+    var doc=W.document, sh=doc.getElementById('sheet'), old=doc.getElementById('cxQuick'), d=null, i=-1;
+    (W.roomDevs||[]).forEach(function(x,k){ if(x.addr===W.selDev){ d=x; i=k; } });
+    var inner=sh.querySelector('.inner'), h3=inner&&inner.querySelector('h3'), sub=inner&&inner.querySelector('.sub');
+    var head=((h3&&h3.textContent)||'')+' '+((sub&&sub.textContent)||'');
+    /* A device's own sheet carries its Re-read / Blink controls. The title alone is not enough: a wall station's
+     * sheet is headed "Wall station" with the model lower down, and the strip did not show on it (Taylor 2026-12-11). */
+    var isDev=!!d&&W.view==='room'&&W.sheetOpen()&&!!inner&&(!!inner.querySelector('#btnRefresh,#btnBlinkDev')||head.indexOf(String(W.serialOf(d)))>=0||head.indexOf(d.model)>=0);
+    if(!isDev){ if(old) old.remove(); return; }
+    if(old&&old.getAttribute('data-a')===d.addr) return;
+    if(old) old.remove();
+    var put=function(items){
+      QK={addr:d.addr,items:items,t:Date.now()};
+      if(doc.getElementById('cxQuick')||!W.sheetOpen()||W.selDev!==d.addr) return;
+      var q=doc.createElement('div'); q.id='cxQuick'; q.setAttribute('data-a',d.addr); q.innerHTML='<span>Quick actions</span>';
+      items.forEach(function(it){ if(it.label==='Open') return;
+        var b=doc.createElement('button'); b.type='button'; b.className='sm'; b.textContent=it.label; b.onclick=function(){ it.fn(); }; q.appendChild(b); });
+      if(q.children.length>1) sh.insertBefore(q,sh.firstChild);
+    };
+    if(QK.addr===d.addr&&QK.items&&Date.now()-QK.t<4000){ put(QK.items); return; }   // the sheet repaints as its reads come in
+    var g=doc.querySelector('#canvas .dv[data-i="'+i+'"]'); if(!g) return;
+    var real=W.quickMenu, st=W.setTimeout, got=false;
+    W.quickMenu=function(x,y,items){ got=true; W.quickMenu=real; put(items); };
+    W.setTimeout=function(fn,ms){ return st.call(W,fn,ms===550?0:ms); };
+    try{ g.dispatchEvent(new W.PointerEvent('pointerdown',{bubbles:true,clientX:0,clientY:0,pointerId:77})); }finally{ W.setTimeout=st; }
+    st.call(W,function(){ if(!got) W.quickMenu=real; try{ g.dispatchEvent(new W.PointerEvent('pointerup',{bubbles:true,pointerId:77})); }catch(_){} },40);
+  }catch(e){}
+}
+function typing(e){ var t=e.target; return !!t&&(/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)||t.isContentEditable); }
+function keys(e){
+  if(!W||PHONE||typing(e)||e.ctrlKey||e.metaKey||e.altKey) return;
+  try{
+    if(e.key==='Escape'&&W.sheetOpen&&W.sheetOpen()){ W.closeSheet(); e.preventDefault(); return; }
+    if((e.key==='ArrowDown'||e.key==='ArrowUp')&&W.view==='room'&&W.roomDevs&&W.roomDevs.length){
+      var n=W.roomDevs.length, i=-1; for(var k=0;k<n;k++) if(W.roomDevs[k].addr===W.selDev) i=k;
+      i=i<0?0:(i+(e.key==='ArrowDown'?1:n-1))%n; pick(i); e.preventDefault();
+    }
+  }catch(_){}
+}
+document.addEventListener('keydown',keys);
+/* open a device exactly as a click on its tile does */
+function pick(i){ try{ var g=W.document.querySelector('#canvas .dv[data-i="'+i+'"]'); if(g) g.dispatchEvent(new W.MouseEvent('click',{bubbles:true})); }catch(e){} }
+Array.prototype.forEach.call(document.querySelectorAll('.rail button[data-v]'),function(b){ b.onclick=function(){
+  if(PHONE){ PHONE=false; open(PAGE); return; } try{ if(W&&W.go) W.go(b.getAttribute('data-v')); }catch(e){} tick(); }; });
+$('#btnPhone').onclick=function(){ PHONE=!PHONE; open(PAGE); };
+
+/* ── what the console shows, read from the framed page and from the requests going by ── */
+var ST=null, STAT=0, RX=null, CHG='', RT=[];
+var GLOW=[['sel','#f47a20','Open'],['staged','#8b5cf6','Staged'],['wrote','#22c55e','Updated'],['pfdone','#3b82f6','Read'],['pfwait','#f59e0b','Not read']];
+function tick(){
+  if(!W||PHONE) return;
+  try{
+    var v=W.view||'room';
+    Array.prototype.forEach.call(document.querySelectorAll('.rail button[data-v]'),function(b){ b.classList.toggle('on',b.getAttribute('data-v')===v); });
+    var rt=W.document.getElementById('roomTitle'), title=rt&&rt.style.display!=='none'?rt.textContent.trim():'';
+    $('#cRoom').textContent=v==='room'?(title||'Room'):({net:'Network',presets:'Presets',proj:'Project',set:'Settings'}[v]||v);
+    /* the action buttons ride the grid's top-right corner; a warning banner above the grid pushes the grid down, and
+     * the buttons sat on the banner (mock, bridge warning, 2026-12-11) */
+    var rm=W.document.getElementById('room'), top=rm?Math.max(0,Math.round(rm.getBoundingClientRect().top))+10:10;
+    Array.prototype.forEach.call(W.document.querySelectorAll('.roombar'),function(b){ b.style.setProperty('top',top+'px','important'); });
+    var em=W.document.getElementById('cxEmpty'); if(em) em.style.display=(W.sheetOpen&&W.sheetOpen())?'none':'flex';
+    var devs=W.roomDevs||[], rows='';
+    devs.forEach(function(d,i){
+      var g=W.document.querySelector('#canvas .dv[data-i="'+i+'"]'), cl=g?g.classList:null, glow=null, sel=cl&&cl.contains('sel');
+      for(var k=1;k<GLOW.length&&cl;k++) if(cl.contains(GLOW[k][0])){ glow=GLOW[k]; break; }
+      var nm=''; try{ nm=W.devName(d)||''; }catch(_){}
+      var ser=''; try{ ser=W.serialOf(d); }catch(_){}
+      rows+='<tr data-i="'+i+'"'+(sel?' class="sel"':'')+'><td class="fit"><span class="sd"'+(glow?' style="background:'+glow[1]+'"':'')+'></span>'+esc(d.model||'unknown')+'</td><td class="mut hide-n">'+esc(nm||'—')+
+        '</td><td class="fit mono mut hide-n">'+esc(ser)+'</td><td class="mut">'+(glow?glow[2]:(d.listed===0?'Not in room':'—'))+'</td></tr>';
+    });
+    if($('#dt').getAttribute('data-k')!==rows){ $('#dt').setAttribute('data-k',rows); $('#dt').innerHTML=rows;
+      Array.prototype.forEach.call(document.querySelectorAll('#dt tr'),function(r){ r.onclick=function(){ try{ if(W.view!=='room') W.go('room'); }catch(_){} pick(+r.getAttribute('data-i')); }; }); }
+    $('#dEmpty').style.display=devs.length?'none':''; $('#dEmpty').textContent=W.scanning?'Searching the room…':'No room yet. Ask the user to aim the tool, then scan.'; $('#dCount').textContent=devs.length?devs.length+(devs.length===1?' device':' devices'):'';
+  }catch(e){}
+  /* The framed page asks the tool for its status only at load and on Settings, so on the Room tab the battery and
+   * write state went stale (real tool 2026-12-11: "109 s ago"). One status request every 20 s when nothing else is
+   * in flight. It is answered by the tool itself - it is not an IR request and does not wait behind one. */
+  if(live&&!lost&&!INFLIGHT&&!STATBUSY&&Date.now()-STAT>20000){ STATBUSY=true; rfetch('/api/status').then(function(){ STATBUSY=false; },function(){ STATBUSY=false; STAT=Date.now()-10000; }); }
+  paintTool();
+}
+var STATBUSY=false;
+function paintTool(){
+  var s=ST; if(!s) return;
+  var age=Math.round((Date.now()-STAT)/1000); $('#tAge').textContent=age<3?'now':age+' s ago';
+  $('#tName').textContent=s.name||s.mdns||toolName||'–';
+  $('#tFw').textContent=s.rev||s.build||'–'; $('#tFw').title=s.build||'';
+  var b=s.batt; $('#tBat').innerHTML=(b&&b.present&&typeof b.soc==='number')?('<span class="meter"><i style="width:'+Math.max(0,Math.min(100,b.soc))+'%;'+(b.low?'background:var(--c-bad)':'')+'"></i></span>'+Math.round(b.soc)+'%'+(b.chg?' · charging':'')):'–';
+  $('#tArm').innerHTML=s.armed?'<span class="tagc warn">Armed</span>':'<span class="tagc ok">Safe</span>';
+  var ir=s.irUp===false?'<span class="bad">IR down</span>':'<span class="ok">Up</span>';
+  if(RX&&typeof RX.link==='number') ir+=' <span class="mut">· '+RX.link+' dBm</span>';
+  $('#tIr').innerHTML=ir;
+  $('#tIp').textContent=s.staUp?(s.staIp||'–'):(s.ip||'–');
+}
+var NOISE={'/api/status':1,'/api/rx':1,'/api/ping':1,'/api/uistate':1,'/api/applystat':1,'/api/devices':1,'/api/types':1,'/api/fsls':1,'/api/fsinfo':1,'/api/clock':1,'/api/net':1,'/api/session':1,'/':1};
+var INFLIGHT=0, LOG=[];
+function bareOf(p){ var q=p.indexOf('?'); return q<0?p:p.slice(0,q); }
+function quiet(m){ var b=bareOf(m.path); if(NOISE[b]||/^\/rs\//.test(b)) return true;
+  if((b==='/api/fs'||b==='/api/fsdel')&&m.method==='GET') return true;
+  try{ if(W&&W.rsHousekeeping&&W.rsHousekeeping(m.path)) return true; }catch(e){} return false; }
+function paintQ(){ var e=$('#sQ'); e.textContent=INFLIGHT>0?(INFLIGHT+' running'):'Idle'; e.className='tagc num '+(INFLIGHT>0?'blue':'mut'); }
+function reqStart(m){ m.quiet=quiet(m); if(!m.quiet){ INFLIGHT++; paintQ(); } }
+function reqEnd(m,status,body,ms){
+  var bare=bareOf(m.path), j=null; if(/^\s*\{/.test(body||'')){ try{ j=JSON.parse(body); }catch(e){} }
+  if(bare==='/api/status'&&j&&status===200){ ST=j; STAT=Date.now(); RT.push(ms); if(RT.length>5) RT.shift();
+    var a=RT.reduce(function(x,y){ return x+y; },0)/RT.length; $('#sRt').textContent=a<1000?Math.round(a)+' ms':(a/1000).toFixed(1)+' s'; }
+  if(bare==='/api/rx'&&j) RX=j;
+  if(m.quiet) return;
+  INFLIGHT=Math.max(0,INFLIGHT-1); paintQ();
+  var write=false, what=bare.replace('/api/',''), dev='', dst='';
+  try{ write=m.method!=='GET'&&!!(W&&W.rsIsWrite&&W.rsIsWrite(bare,m.body)); }catch(e){}
+  try{ if(W&&W.rsWhat) what=W.rsWhat(m.path,m.body); }catch(e){}
+  try{ var bd=m.body?JSON.parse(m.body):{}; dst=bd.dst||bd.addr||''; if(dst&&W){ var d=(W.roomDevs||[]).filter(function(x){ return W.addrKey(x.addr)===W.addrKey(dst); })[0]; if(d) dev=d.model+' '+W.serialOf(d); } }catch(e){}
+  var ok=status>=200&&status<300&&!(j&&j.ok===false), err=(j&&j.err)||(status===0?'no answer':'failed '+status);
+  if(write){
+    if(ok){ CHG='ok'; $('#sChg').textContent='Allowed'; $('#sChg').className='tagc ok'; }
+    else if(/allow|view only/i.test(err)){ $('#sChg').textContent=/waiting/i.test(err)?'Waiting for the customer':/view only/i.test(err)?'View only':'Not allowed'; $('#sChg').className='tagc warn'; }
+    addLog({kind:'write',text:what.charAt(0).toUpperCase()+what.slice(1),res:ok?(ms/1000).toFixed(1)+' s':err,bad:!ok}); return;
+  }
+  if(bare==='/api/scan'){ addLog({kind:'read',text:'Scan the room',res:ok?(ms/1000).toFixed(1)+' s':err,bad:!ok,key:'scan'}); return; }
+  if(bare==='/api/prop'||bare==='/api/loadrec'||bare==='/api/sensor'){
+    /* a device read is many requests: one line per device, counted */
+    var key='read:'+dst, L=null, now=Date.now();
+    for(var k=0;k<4&&k<LOG.length;k++){ var c=LOG[k]; if(c.n&&now-c.last<8000&&(c.key===key||!dst)){ L=c; break; } }   // a request that names no device joins the read in progress
+    if(L){ L.n++; L.ms+=ms; L.last=Date.now(); if(!ok) L.fail++; L.res=resOf(L); paintLog(); return; }
+    var e={kind:'read',text:'Read '+(dev||'device'),key:key,n:1,ms:ms,fail:ok?0:1,last:Date.now()}; e.res=resOf(e); addLog(e); return;
+  }
+  addLog({kind:'read',text:what.charAt(0).toUpperCase()+what.slice(1),res:ok?(ms/1000).toFixed(1)+' s':err,bad:!ok});
+}
+function resOf(L){ return L.n+' req · '+(L.ms/1000).toFixed(1)+' s'+(L.fail?' · '+L.fail+' no answer':''); }
+function addLog(e){ e.t=e.t||Date.now(); e.last=e.last||e.t; LOG.unshift(e); if(LOG.length>400) LOG.pop(); paintLog(); }
+function hhmmss(t){ var d=new Date(t), p=function(n){ return (n<10?'0':'')+n; }; return p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds()); }
+function paintLog(){
+  var T={write:['acc','Write'],read:['blue','Read'],sess:['mut','Session'],user:['mut','User']};
+  $('#at').innerHTML=LOG.slice(0,120).map(function(e){ var k=T[e.kind]||T.read;
+    return '<tr><td class="fit num mut">'+hhmmss(e.t)+'</td><td class="fit"><span class="tagc '+k[0]+'">'+k[1]+'</span></td><td title="'+esc(e.text)+'">'+esc(e.text)+
+      '</td><td class="fit num '+(e.bad||e.fail?'bad':'mut')+'">'+esc(e.res||'')+'</td></tr>'; }).join('');
+}
+/* For the service report: what was changed and the session's own events, oldest first. Reads are left out. */
+$('#aCopy').onclick=function(){
+  var b=this, lines=LOG.filter(function(e){ return e.kind!=='read'; }).slice().reverse().map(function(e){ return hhmmss(e.t)+'  '+e.text+(e.res?'  ('+e.res+')':''); });
+  var txt='TRCT remote support session - '+toolName+' - '+new Date().toLocaleDateString()+'\nTechnician: '+name+'\n\n'+(lines.join('\n')||'No changes were made.');
+  var done=function(){ b.textContent='Copied'; setTimeout(function(){ b.textContent='Copy for the service report'; },1600); };
+  if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done,function(){ fallback(); }); else fallback();
+  function fallback(){ var ta=document.createElement('textarea'); ta.value=txt; document.body.appendChild(ta); ta.select(); try{ document.execCommand('copy'); done(); }catch(e){} ta.remove(); }
+};
+/* GUIDE THE USER. No new message type and no tool change: the customer's page already shows a view-only picture of
+ * the tech's open sheet ("<tech>'s screen") while it is following. A message is sent as one of those pictures. The
+ * next real sheet the tech opens replaces it; a customer who tapped "Stop following" does not see it. */
+function guide(text){
+  text=String(text||'').trim(); if(!text) return;
+  var n=$('#gNote');
+  if(DIRECT){ n.textContent='Not sent: there is no customer phone in the direct test.'; return; }
+  var m={view:(W&&W.view)||'room',scan:'',menu:[],staged:[],sheet:{html:'<h3>Message from '+esc(name)+'</h3><div class="body" style="font-size:17px;line-height:1.4;padding:10px 0 16px">'+esc(text)+'</div>',adv:false,design:false}};
+  try{ m.staged=W.staging.jobs.map(function(j){ return W.addrKey(j.addr); }); if(W.RS_MIR) W.RS_MIR.last=''; }catch(e){}
+  n.textContent='Sending…';
+  rfetch('/rs/mirror',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(m)}).then(function(r){
+    if(!r.ok) throw 0; n.textContent=hhmmss(Date.now()).slice(0,5)+' · “'+text+'” · delivered to their phone'; addLog({kind:'user',text:'Message to the user: “'+text+'”',res:'delivered'}); $('#gText').value='';
+  }).catch(function(){ n.textContent='Not delivered - their phone did not answer.'; });
+}
+Array.prototype.forEach.call(document.querySelectorAll('#quick button'),function(b){ b.onclick=function(){ guide(b.textContent); }; });
+$('#gSend').onclick=function(){ guide($('#gText').value); };
+$('#gText').addEventListener('keydown',function(e){ if(e.key==='Enter') guide(this.value); });
+
+/* ══ start ═══════════════════════════════════════════════════════════════════════════════════════ */
+if(DIRECT){
+  name='Bench test'; toolName='Mock tool'; live=true; since=Date.now(); hbT=setInterval(beat,1000);
+  fetch('/').then(function(r){ return r.text(); }).then(function(html){ addLog({kind:'sess',text:'Direct test against the mock tool - no relay',res:''}); open(html); },function(){ say('Could not load the mock tool page',true); });
+} else (function(){ var sv=null; try{ sv=JSON.parse(localStorage.getItem('trctSess')||'null'); }catch(e){}
+  if(!sv||!sv.code||!sv.sid||Date.now()-(sv.at||0)>600000){ clearSess(); return; }
+  sid=sv.sid; since=sv.since||0; if(sv.name) $('#name').value=sv.name; $('#code').value=sv.code.slice(0,3)+' '+sv.code.slice(3);
+  say('Reconnecting to your session with '+(sv.toolName||'the tool')+'…'); connect(); })();
+</script>
+</body>
+</html>
