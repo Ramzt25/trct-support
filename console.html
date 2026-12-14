@@ -242,6 +242,14 @@ var sb=null, ch=null, sid=Math.random().toString(36).slice(2)+Date.now().toStrin
 function saveSess(){ if(DIRECT) return; try{ localStorage.setItem('trctSess',JSON.stringify({code:code,name:name,sid:sid,toolName:toolName,since:since,at:Date.now()})); }catch(e){} }
 function clearSess(){ try{ localStorage.removeItem('trctSess'); }catch(e){} }
 var custSeen=0, lost=false, lostAt=0, since=0, hbT=null;
+/* HEARTBEAT FROM A WORKER (2026-12-14, live test). A hidden tab's timers are throttled - after 5 minutes to once a
+ * minute - so a tech who switched tabs stopped sending 'hb', the customer's bar said "connection LOST" and lifted
+ * the site lock, and at 10 minutes the session ended. A worker's timer is not throttled. Falls back to setInterval. */
+function everySec(fn){
+  try{ var u=URL.createObjectURL(new Blob(['setInterval(function(){postMessage(0)},1000)'],{type:'text/javascript'})), wk=new Worker(u);
+    wk.onmessage=function(){ fn(); }; return {stop:function(){ wk.terminate(); URL.revokeObjectURL(u); }}; }
+  catch(e){ var t=setInterval(fn,1000); return {stop:function(){ clearInterval(t); }}; }
+}
 window.__rsLost=false;
 function fmtT(ms){ var s=Math.floor(ms/1000); return Math.floor(s/60)+':'+((s%60)<10?'0':'')+(s%60); }
 function setLost(v){
@@ -298,7 +306,7 @@ function fail(t){ clearInterval(helloT); if(ch){ try{ ch.unsubscribe(); }catch(e
 async function welcome(p){
   if(p.sid!==sid||live) return;
   if(!p.ok){ fail(p.err||'The customer did not allow the connection'); return; }
-  live=true; clearInterval(helloT); toolName=p.tool||'TRCT tool'; custSeen=Date.now(); since=since||Date.now(); setLost(false); hbT=setInterval(beat,1000); saveSess();
+  live=true; clearInterval(helloT); toolName=p.tool||'TRCT tool'; custSeen=Date.now(); since=since||Date.now(); setLost(false); hbT=everySec(beat); saveSess();
   say('Allowed - loading the customer\'s tool…');
   try{
     var r=await rfetch('/'); var html=await r.text();
@@ -342,7 +350,7 @@ function res(p){
 function end(reason){
   clearSess();
   if(ch){ try{ send('bye',{reason:'The technician ended the session'}); ch.unsubscribe(); }catch(e){} ch=null; }
-  live=false; clearInterval(helloT); clearInterval(hbT); hbT=null; clearInterval(tickT); tickT=null; setLost(false);
+  live=false; clearInterval(helloT); if(hbT) hbT.stop(); hbT=null; clearInterval(tickT); tickT=null; setLost(false);
   Object.keys(pend).forEach(function(k){ delete pend[k]; });
   $('#frame').srcdoc=''; W=null; $('#app').style.display='none'; $('#join').style.display='flex';
   $('#go').disabled=false; $('#code').value=''; say(reason||'Session ended',true);
@@ -595,7 +603,7 @@ $('#gText').addEventListener('keydown',function(e){ if(e.key==='Enter') guide(th
 
 /* ══ start ═══════════════════════════════════════════════════════════════════════════════════════ */
 if(DIRECT){
-  name='Bench test'; toolName='Mock tool'; live=true; since=Date.now(); hbT=setInterval(beat,1000);
+  name='Bench test'; toolName='Mock tool'; live=true; since=Date.now(); hbT=everySec(beat);
   fetch('/').then(function(r){ return r.text(); }).then(function(html){ addLog({kind:'sess',text:'Direct test against the mock tool - no relay',res:''}); open(html); },function(){ say('Could not load the mock tool page',true); });
 } else (function(){ var sv=null; try{ sv=JSON.parse(localStorage.getItem('trctSess')||'null'); }catch(e){}
   if(!sv||!sv.code||!sv.sid||Date.now()-(sv.at||0)>600000){ clearSess(); return; }
