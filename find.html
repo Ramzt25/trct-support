@@ -19,6 +19,7 @@ a.btn,button{display:block;width:100%;text-align:center;padding:13px;border-radi
 a.btn.ghost{background:transparent;color:var(--btn);border:1px solid var(--line)}
 input{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:transparent;color:inherit;font:inherit}
 small{color:var(--mute);display:block;margin-top:14px}
+#keep ol{margin:0 0 10px;padding-left:22px} #keep li{margin:6px 0} #keep p{margin:0 0 6px;color:var(--mute)}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -30,6 +31,14 @@ small{color:var(--mute);display:block;margin-top:14px}
   <p id="detail"></p>
   <a id="go" class="btn" hidden>Open the tool</a>
   <a id="ap" class="btn ghost" href="http://192.168.4.1/">Use the tool's own Wi-Fi instead</a>
+  <div id="keep" hidden>
+    <ol>
+      <li>iPhone: tap <b>Share</b>, then <b>Add to Home Screen</b>.</li>
+      <li>If it shows <b>Open as Web App</b>, turn that off. Tap <b>Add</b>.</li>
+    </ol>
+    <p>Android: tap the browser menu, then <b>Add to Home screen</b>.</p>
+    <button id="kept">Saved it. Find my tool</button>
+  </div>
   <div id="ask" hidden>
     <input id="tid" inputmode="latin" autocapitalize="off" autocomplete="off" placeholder="Tool ID (12 characters)">
     <button id="save">Find it</button>
@@ -74,7 +83,16 @@ function look(){
   .catch(function(e){ say('Could not look it up','warn','No internet on this phone, or the lookup service is down ('+e.message+'). Still trying.'); again(); });
 }
 function again(){ if(Date.now()-t0>GIVE_UP_MS){ $('#detail').textContent+=' Stopped checking; reload to try again.'; return; } timer=setTimeout(look,POLL_MS); }
-if(id.length===12) look(); else askId();
+/* SAVE MODE (2026-12-17): ...find.html?t=<id>&save=1. With the tool on, the plain link forwards within a second,
+ * so there was nothing left on screen to add to a Home Screen but the tool's address of the day. This holds the
+ * page still and first drops "save" from the address, so what the phone keeps is the plain link. */
+function keepPage(){
+  try{ history.replaceState(null,'',location.pathname+'?t='+id); }catch(e){}
+  say('Save this page to your phone','','Then open it from the icon any time the tool is on your hotspot.');
+  $('#ap').hidden=true; $('#keep').hidden=false;
+  $('#kept').onclick=function(){ $('#keep').hidden=true; $('#ap').hidden=false; t0=Date.now(); say('Looking\u2026'); look(); };
+}
+if(id.length!==12) askId(); else if(q.get('save')) keepPage(); else look();
 </script>
 </body>
 </html>
